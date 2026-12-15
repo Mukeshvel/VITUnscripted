@@ -51,15 +51,23 @@ test('demo workflow gates instructions, adapts practice, checks in and renews',a
   assert.equal((await fetch(base+'/mic-worklet.js')).status,200);
   const empty=await request('/api/state');
   assert.equal(empty.plan,null);
+  const profile={lang:'ta',setup:'assisted',vision:'low',reading:'none',hearing:'limited',
+    numbers:'guided',mode:'large',duration:'temporary',interaction:'both'};
+  assert.deepEqual((await request('/api/profile',profile)).profile,profile);
+  await request('/api/profile',{...profile,mode:'invalid'},400);
+  await request('/api/agent',{},503);
   await request('/api/draft',{source:'caregiver',fixture:'original'},403);
   await request('/api/caregiver',{authorize:true,label:'fictional-caregiver'});
   const extracted=await request('/api/draft',{source:'caregiver',fixture:'original'});
   assert.equal(extracted.plan,null);
   const startDate=new Date(Date.now()+86400000).toISOString().slice(0,10);
-  const verification={draftId:extracted.draft.id,rows:extracted.draft.rows,reviewer:'Dr. Demo',offset:0,startDate};
+  const verification={draftId:extracted.draft.id,rows:extracted.draft.rows.map((row,i)=>i===0?{...row,meal:'after'}:row),
+    reviewer:'Dr. Demo',offset:0,startDate};
   await request('/api/verify',verification,400);
   const active=await request('/api/verify',{...verification,attest:true});
   const version=active.plan.version;
+  assert.equal(active.assistance[0],'full');
+  assert.equal(active.upcoming.length,8);
   const params={version,index:0};
   await request('/api/teach',{...params,dimension:'medicine',answer:'circle'},400);
   const mismatch=await request('/api/package',{...params,fixture:'Noveli'});
@@ -72,6 +80,10 @@ test('demo workflow gates instructions, adapts practice, checks in and renews',a
   for(const [dimension,answer] of [['medicine','circle'],['amount','one'],['time','eight AM']]){
     assert.equal((await request('/api/teach',{...params,dimension,answer})).attempt.passed,true);
   }
+  const independent=await request('/api/teach',{...params,dimension:'administration',answer:'After food.'});
+  assert.equal(independent.assistance[0],'independent');
+  const support=await request('/api/teach',{...params,dimension:'administration',failure:'no-speech'});
+  assert.equal(support.assistance[0],'partial');
   const exit=once(child,'exit');
   child.kill();
   await exit;
@@ -93,6 +105,7 @@ test('demo workflow gates instructions, adapts practice, checks in and renews',a
   const replacement=await request('/api/draft',{source:'patient',fixture:'change'});
   const renewed=await request('/api/verify',{...verification,draftId:replacement.draft.id,rows:replacement.draft.rows,attest:true});
   assert.equal(renewed.changed,true);
+  assert.equal(renewed.history[0].name,'Lumora');
   assert.notEqual(renewed.plan.version,version);
   assert.deepEqual(renewed.mapping,{});
   assert.equal(renewed.plan.rows[0].count,2);

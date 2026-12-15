@@ -2,6 +2,7 @@ const eleven = 'https://api.elevenlabs.io/v1';
 export const enabled = {
   gemini: Boolean(process.env.GEMINI_API_KEY),
   adaption: Boolean(process.env.ADAPTION_API_KEY),
+  agent: Boolean(process.env.ELEVENLABS_API_KEY && process.env.ELEVENLABS_AGENT_ID),
   voice: Boolean(process.env.ELEVENLABS_API_KEY && process.env.ELEVENLABS_VOICE_ID)
 };
 async function call(url, headers, body, method = 'POST') {
@@ -38,8 +39,13 @@ export async function token() {
   return (await call(eleven+'/single-use-token/realtime_scribe?max_session_duration_seconds=120',
     {'xi-api-key':process.env.ELEVENLABS_API_KEY})).json();
 }
-export async function speech(text, lang) {
+export async function agentSession() {
+  const query=new URLSearchParams({agent_id:process.env.ELEVENLABS_AGENT_ID});
+  return (await call(eleven+'/convai/conversation/get-signed-url?'+query,
+    {'xi-api-key':process.env.ELEVENLABS_API_KEY},undefined,'GET')).json();
+}
+export async function speech(text, lang, speed=1) {
   const model = process.env.ELEVENLABS_TTS_MODEL || 'eleven_v3';
   return call(eleven+'/text-to-speech/'+encodeURIComponent(process.env.ELEVENLABS_VOICE_ID)+'?output_format=mp3_44100_128',
-    {'xi-api-key':process.env.ELEVENLABS_API_KEY},{text, language_code:lang,model_id:model});
+    {'xi-api-key':process.env.ELEVENLABS_API_KEY},{text, language_code:lang,model_id:model,voice_settings:{speed}});
 }

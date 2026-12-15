@@ -1,12 +1,14 @@
-import {routine,marks,markTa} from '/domain.mjs';
-import {speak,listen} from '/voice.js';
+import {routine,marks,markTa,dimensionsFor,administrationText} from '/domain.mjs';
+import {speak,listen,stopSpeaking} from '/voice.js';
+import {connectAgent} from '/agent.js';
 
 const $=id=>document.getElementById(id);
 const symbols=['●','▲','■','★','◆','♥'];
-const dimensions=['medicine','amount','time'];
 let state,practice,pending,busy=false,ready=false;
+let agent,agentStarting=false,transcript='',agentTurn=0,handledTurn=0,slow=false,lastSpeech='';
+let screen='home',selected=0,guidance=0;
 const seen=new Set();
-let lang=localStorage.getItem('dosebridge.lang')==='ta'?'ta':'en';
+let lang=localStorage.getItem('dosebridge.lang')==='en'?'en':'ta';
 const tr=(en,ta)=>lang==='ta'?ta:en;
 const words=()=>({
   personal:tr('PERSONAL MEDICATION GUIDE','தனிப்பட்ட மருந்து வழிகாட்டி'),
@@ -33,7 +35,8 @@ function button(icon,label,fn){
 function status(text){$('status').textContent=text;}
 async function say(text){
   status(text);
-  await speak(text,lang,state?.providers.voice,api);
+  lastSpeech=text;
+  await speak(text,lang,state?.providers.voice,api,slow);
 }
 async function run(fn){
   if(busy||!state) return;
@@ -54,7 +57,7 @@ async function api(path,body,raw=false){
   return raw?response:response.json();
 }
 function update(next){
-  if(state?.plan?.version!==next.plan?.version){practice=null;pending=null;}
+  if(state?.plan?.version!==next.plan?.version){practice=null;pending=null;selected=0;guidance=0;screen='home';}
   state=next;
   renderPatient();
 }
@@ -80,30 +83,35 @@ function question(d){
   return {
     medicine:tr('Which marker identifies this medicine?','இந்த மருந்தின் அடையாளம் எது?'),
     amount:tr('How many do you take at one time?','ஒரு முறை எத்தனை எடுக்க வேண்டும்?'),
-    time:tr('At what time or times do you take it?','எந்த நேரத்தில் இந்த மருந்தை எடுக்க வேண்டும்?')
+    time:tr('At what time or times do you take it?','எந்த நேரத்தில் இந்த மருந்தை எடுக்க வேண்டும்?'),
+    administration:tr('How should you take this medicine?','இந்த மருந்தை எப்படி எடுக்க வேண்டும்?')
   }[d];
 }
 async function startPractice(i){
   if(!state.mapping[i]) return say(tr('Match the package first.','முதலில் மருந்துப் பொதியைப் பொருத்துங்கள்.'));
   pending=null;
   practice={i,step:0};
-  await say(guide(i)+' '+question(dimensions[0]));
+  selected=i;screen='practice';renderPatient();
+  await say(tr('This is practice only. Leave the medicine in its package. ','இது பயிற்சி மட்டும். மருந்தைப் பொதியிலேயே வையுங்கள். ')+guide(i)+' '+question('medicine'));
 }
-async function answer(transcript){
+async function answer(transcript,failure){
   const {i,step}=practice;
+  const dimensions=dimensionsFor(state.plan.rows[i]);
   const dimension=dimensions[step];
-  const {attempt}=await mutate('/api/teach',{version:version(),index:i,dimension,answer:transcript});
+  const {attempt}=await mutate('/api/teach',{version:version(),index:i,dimension,answer:transcript,failure});
   if(!attempt.passed){
     const focus=attempt.strategy==='repeat'?undefined:dimension;
-    const cue=attempt.strategy==='tactile'?tr('Feel the raised marker on the package.','பொதியின் மேடான அடையாளத்தைத் தொட்டுப் பாருங்கள்.'):
+    const cue=attempt.strategy==='tactile'&&state.mapping[i].tactile!==false?tr('Feel the raised marker on the package.','பொதியின் மேடான அடையாளத்தைத் தொட்டுப் பாருங்கள்.'):
       attempt.strategy==='isolate'?tr('Let us practice one part.','ஒரு பகுதியை மட்டும் பயிற்சி செய்வோம்.'):tr('Let us try again.','மீண்டும் முயற்சி செய்வோம்.');
     return say(cue+' '+routine(state.plan.rows[i],i,lang,focus)+' '+question(dimension));
   }
   practice.step++;
   if(practice.step===dimensions.length){
     practice=null;
-    return say(tr('Practice complete. You identified the medicine, amount and time.','பயிற்சி முடிந்தது. மருந்து, அளவு மற்றும் நேரத்தைச் சரியாகச் சொன்னீர்கள்.'));
+    screen='medicine';renderPatient();
+    return say(tr('Practice complete. You explained your verified routine.','பயிற்சி முடிந்தது. உங்கள் மருந்து அட்டவணையைச் சரியாக விளக்கினீர்கள்.'));
   }
+  renderPatient();
   return say(tr('Correct. ','சரி. ')+question(dimensions[practice.step]));
 }
 function dueItem(){
@@ -112,6 +120,7 @@ function dueItem(){
 async function askIntake(event){
   practice=null;
   pending=event;
+  screen='dose';
   renderPatient();
   await say(tr('Confirm only if you already took this scheduled dose. Say confirm or cancel. ',
     'இந்த நேரத்திற்கான மருந்தை எடுத்திருந்தால் மட்டும் உறுதி என்று சொல்லுங்கள். இல்லையெனில் வேண்டாம் என்று சொல்லுங்கள். ')+doseLabel(event));
@@ -119,10 +128,12 @@ async function askIntake(event){
 async function confirmIntake(event){
   await mutate('/api/intake',{version:version(),id:event.id,confirm:true});
   pending=null;
+  screen='dose';renderPatient();
   await say(tr('Your report was saved.','உங்கள் பதிவு சேமிக்கப்பட்டது.'));
 }
 function doseLabel(event){
-  return state.plan.rows[event.index].name+' · '+new Intl.DateTimeFormat(lang==='ta'?'ta-IN':'en-IN',{dateStyle:'medium',timeStyle:'short'}).format(event.at);
+  return state.plan.rows[event.index].name+' · '+new Intl.DateTimeFormat(lang==='ta'?'ta-IN':'en-IN',
+    {dateStyle:'medium',timeStyle:'short',timeZone:'UTC'}).format(event.at-(state.plan.offset||0)*60000);
 }
 async function uploadImage(file){
   if(file.size>5_900_000) throw Error('Choose a photo smaller than 5.9 MB.');
@@ -135,18 +146,34 @@ async function uploadImage(file){
   });
   return {mimeType:file.type,data};
 }
+async function readBarcode(file){
+  if(!('BarcodeDetector' in window)) return undefined;
+  try{
+    const formats=await window.BarcodeDetector.getSupportedFormats();
+    const supported=['qr_code','ean_13','ean_8','upc_a','upc_e','code_128','data_matrix'].filter(format=>formats.includes(format));
+    if(!supported.length) return undefined;
+    const found=await new window.BarcodeDetector({formats:supported}).detect(file);
+    return found.length===1?found[0].rawValue:undefined;
+  }catch{return undefined;}
+}
 async function scan(i,b){
   const {scan}=await mutate('/api/package',{version:version(),index:i,...b});
-  if(!scan.match) return say(tr('Package match could not be confirmed. Ask for help and try again.','மருந்துப் பொதியை உறுதி செய்ய முடியவில்லை. உதவி கேட்டு மீண்டும் முயலுங்கள்.'));
+  if(!scan.match){
+    pending=null;screen='mismatch';renderPatient();
+    navigator.vibrate?.([120,80,120]);
+    return say(tr('Package match could not be confirmed. Ask for help and try again.','மருந்துப் பொதியை உறுதி செய்ய முடியவில்லை. உதவி கேட்டு மீண்டும் முயலுங்கள்.'));
+  }
   practice=null;
   pending=scan;
+  screen='medicine';
   renderPatient();
-  await say(tr('The label matches. Ask a helper to check the package if needed. Attach the raised '+marked(i)+' marker and say attached.',
-    'பெயர் பொருந்துகிறது. தேவைப்பட்டால் உதவியாளரிடம் சரிபார்க்கச் சொல்லுங்கள். '+marked(i)+' அடையாளத்தை ஒட்டி, ஒட்டிவிட்டேன் என்று சொல்லுங்கள்.'));
+  await say(tr('The label matches. Attach a raised '+marked(i)+' and say attached, or choose the visual marker.',
+    'பெயர் பொருந்துகிறது. மேடான '+marked(i)+' அடையாளத்தை ஒட்டலாம் அல்லது பட அடையாளத்தைத் தேர்ந்தெடுக்கலாம்.'));
 }
-async function map(scan){
-  await mutate('/api/map',{version:version(),scanId:scan.id,attached:true});
+async function map(scan,tactile=true){
+  await mutate('/api/map',{version:version(),scanId:scan.id,attached:true,tactile});
   pending=null;
+  screen='medicine';
   renderPatient();
   await say(tr('Package marker saved. ','மருந்துப் பொதியின் அடையாளம் சேமிக்கப்பட்டது. ')+guide(scan.index));
 }
@@ -162,6 +189,11 @@ async function dispatch(text){
   if(pending?.at && ['confirm','உறுதி'].includes(command)) return confirmIntake(pending);
   if(['help','உதவி'].includes(command)) return say(help());
   if(['routine','அட்டவணை'].includes(command)) return hear();
+  if(['repeat','again','மீண்டும்'].includes(command)) return lastSpeech?say(lastSpeech):hear();
+  if(['slower','slow down','மெதுவாக'].includes(command)){slow=true;return lastSpeech?say(lastSpeech):hear();}
+  if(['history','வரலாறு'].includes(command)) return go('history');
+  if(['upcoming','next dose','அடுத்த மருந்து'].includes(command)) return go('dose');
+  if(['settings','preferences','அமைப்பு'].includes(command)) return openProfile();
   if(['upload','பதிவேற்று'].includes(command)){
     $('setup').open=true;
     if(document.body.classList.contains('icon-mode')) $('mode').click();
@@ -179,8 +211,8 @@ async function dispatch(text){
     const i=action[2]?target:scanning?state.plan?.rows.findIndex((row,index)=>!state.mapping[index]):allMapped()[0];
     if(i===undefined||i<0) return say(help());
     if(scanning){
-      $('scan-'+i).scrollIntoView({block:'center'});
-      $('scan-'+i).focus();
+      selected=i;screen='medicine';renderPatient();
+      $('patient-camera')?.focus();
       return say(tr('Use the focused camera control to photograph the '+state.plan.rows[i].name+' package.',
         state.plan.rows[i].name+' மருந்துப் பொதியைப் படம் எடுக்க கேமரா பொத்தானைப் பயன்படுத்துங்கள்.'));
     }
@@ -189,7 +221,365 @@ async function dispatch(text){
   if(practice) return answer(text);
   return say(help());
 }
+const glyph=(icon,label,fn)=>button(icon,label,fn);
+const t=(en,ta)=>tr(en,ta);
+const profiles=[
+ ['lang','Language · மொழி','மொழி',['ta','தமிழ்','தமிழ்'],['en','English','ஆங்கிலம்']],
+ ['setup','Who is setting up DoseBridge?','யார் அமைக்கிறார்?',['independent','I am setting it up','நானே அமைக்கிறேன்'],['assisted','I have a caregiver helping me','உதவியாளர் என்னுடன் இருக்கிறார்']],
+ ['vision','How well can you see the screen?','திரையை எவ்வளவு தெளிவாகப் பார்க்க முடிகிறது?',['clear','Clearly','தெளிவாக'],['low','I need larger visuals','பெரிய படங்கள் தேவை'],['blind','I rely on sound or touch','ஒலி அல்லது தொடுதலைப் பயன்படுத்துகிறேன்']],
+ ['reading','How comfortable are you reading?','படிப்பது எவ்வளவு எளிது?',['comfortable','Comfortable','எளிது'],['limited','I prefer pictures','படங்கள் விருப்பம்'],['none','I use audio or symbols','ஒலி அல்லது அடையாளங்கள் விருப்பம்']],
+ ['hearing','How well can you hear guidance?','ஒலி வழிகாட்டலைக் கேட்க முடிகிறதா?',['clear','I hear it clearly','தெளிவாகக் கேட்கிறது'],['limited','I need visual and vibration cues','படங்களும் அதிர்வும் தேவை']],
+ ['numbers','Do you want help counting medicine?','மருந்தை எண்ண உதவி வேண்டுமா?',['comfortable','I can count independently','நானே எண்ண முடியும்'],['guided','Show one at a time','ஒன்றாகக் காட்டுங்கள்']],
+ ['interaction','How do you want to interact?','எப்படிப் பயன்படுத்த விரும்புகிறீர்கள்?',['both','Voice and touch','பேச்சும் தொடுதலும்'],['voice','Voice first','பேச்சு முதலில்'],['touch','Touch first','தொடுதல் முதலில்']],
+ ['mode','Choose a display mode','திரை முறையைத் தேர்ந்தெடுங்கள்',['combined','Visual and voice','படங்களும் ஒலியும்'],['contrast','High contrast','அதிக நிற வேறுபாடு'],['large','Enlarged visuals','பெரிய படங்கள்'],['voice','Voice dominant','ஒலிக்கு முன்னுரிமை']],
+ ['duration','Are these needs temporary or ongoing?','இந்தத் தேவைகள் தற்காலிகமா?',['ongoing','Ongoing','தொடர்ந்து'],['temporary','Temporary','தற்காலிகம்']]
+];
+let profileStep=0,preferenceDraft;
+function applyProfile(profile){
+  const mode=profile?.mode||'combined';
+  document.body.dataset.patientMode=mode;
+  const hearing=profile?.hearing==='limited';
+  document.body.classList.toggle('vibration-guide',hearing);
+}
+function openProfile(){
+  preferenceDraft=Object.fromEntries(profiles.map(([key,,,first])=>[key,state.profile?.[key]||first[0]]));
+  if(!state.profile) preferenceDraft.lang=lang;
+  profileStep=0;
+  $('onboarding').showModal();
+  paintProfile();
+  return speakProfile();
+}
+function profileLabel(key,entry){
+  if(key==='lang') return entry[1];
+  return t(entry[1],entry[2]);
+}
+function paintProfile(){
+  const [key,en,ta,...choices]=profiles[profileStep];
+  const root=$('profile-step');
+  root.replaceChildren(node('h3',t(en,ta)));
+  const options=node('div',undefined,'profile-options');
+  for(const entry of choices){
+    const radio=node('input');
+    radio.type='radio';radio.name='profile-option';radio.value=entry[0];radio.checked=preferenceDraft[key]===entry[0];
+    radio.onchange=()=>choosePreference(entry[0]);
+    const label=node('label');label.append(radio,document.createTextNode(profileLabel(key,entry)));options.append(label);
+  }
+  root.append(options);
+  $('profile-back').disabled=profileStep===0;
+  $('profile-back').setAttribute('aria-label',t('Previous question','முந்தைய கேள்வி'));
+  $('profile-next').setAttribute('aria-label',t('Next or save','அடுத்து அல்லது சேமி'));
+  $('profile-listen').setAttribute('aria-label',t('Hear choices','தேர்வுகளைக் கேளுங்கள்'));
+  $('profile-close').setAttribute('aria-label',t('Close setup','அமைப்பை மூடு'));
+  const mic=glyph('🎙',t('Say a choice','தேர்வைச் சொல்லுங்கள்'),async()=>{
+    const value=await listen(lang,state.providers.voice,api,()=>status(t('Listening…','கேட்கிறது…')));
+    const normalized=value.trim().toLowerCase().replace(/[.!?]+$/u,'');
+    const chosen=choices.find((entry,index)=>[entry[0],entry[1].toLowerCase(),entry[2],String(index+1),
+      ['one','two','three','four'][index],['ஒன்று','இரண்டு','மூன்று','நான்கு'][index]].includes(normalized));
+    if(chosen){choosePreference(chosen[0]);await nextPreference();}
+    else await speakProfile();
+  });
+  root.append(mic);
+}
+function choosePreference(value){
+  const key=profiles[profileStep][0];
+  preferenceDraft[key]=value;
+  if(key==='lang'){
+    lang=value;$('lang').value=lang;document.documentElement.lang=lang;
+    localStorage.setItem('dosebridge.lang',lang);paintProfile();
+  }
+  if(key==='vision') preferenceDraft.mode=value==='blind'?'voice':value==='low'?'large':'combined';
+}
+async function speakProfile(){
+  const [key,en,ta,...choices]=profiles[profileStep];
+  const options=choices.map((entry,i)=>(i+1)+'. '+profileLabel(key,entry)).join('. ');
+  await say(t(en,ta)+' '+options+'. '+t('Say a choice number or tap an option.','தேர்வின் எண்ணைச் சொல்லுங்கள் அல்லது தொடுங்கள்.'));
+}
+async function nextPreference(){
+  if(profileStep<profiles.length-1){profileStep++;paintProfile();await speakProfile();return;}
+  await mutate('/api/profile',preferenceDraft);
+  $('onboarding').close();
+  if(preferenceDraft.setup==='assisted') openSetup();
+  await say(t('Your preferences are saved.','உங்கள் விருப்பங்கள் சேமிக்கப்பட்டன.'));
+}
+$('profile').onsubmit=event=>{event.preventDefault();run(nextPreference);};
+$('profile-back').onclick=()=>run(async()=>{profileStep--;paintProfile();await speakProfile();});
+$('profile-listen').onclick=()=>run(speakProfile);
+$('profile-close').onclick=()=>$('onboarding').close();
+function openSetup(){
+  $('setup').open=true;
+  $('close-support').focus();
+}
+$('close-support').onclick=()=>{$('setup').open=false;$('patient-stage').focus();};
+function go(next){
+  screen=next;practice=null;pending=null;guidance=0;renderPatient();
+  $('patient-stage').focus({preventScroll:true});
+}
+function clock(time){
+  const [hours,minutes]=time.split(':').map(Number);
+  const face=node('span',undefined,'clock-face');
+  face.setAttribute('aria-hidden','true');
+  face.style.setProperty('--hour',(hours%12*30+minutes/2)+'deg');
+  face.style.setProperty('--minute',(minutes*6)+'deg');
+  face.append(node('i'),node('b'));
+  const group=node('span',undefined,'time-symbol');
+  group.append(node('span',hours>=6&&hours<18?'☀':'☾'),face);
+  group.setAttribute('role','img');group.setAttribute('aria-label',time);
+  return group;
+}
+function quantities(count,unit){
+  const group=node('span',undefined,'quantity');
+  group.setAttribute('role','img');
+  group.setAttribute('aria-label',count+' '+t(unit,unit==='tablet'?'மாத்திரை':'காப்ஸ்யூல்'));
+  for(let i=0;i<count;i++){
+    const pill=node('i',undefined,'pill-shape '+unit);
+    pill.setAttribute('aria-hidden','true');
+    pill.style.setProperty('--delay',i*110+'ms');
+    group.append(pill);
+  }
+  return group;
+}
+function mealSymbol(row){
+  return row.meal?{before:'◀🍽',with:'●🍽',after:'🍽▶'}[row.meal]:'◖))';
+}
+function packageArt(index){
+  const row=state.plan.rows[index],mapping=state.mapping[index];
+  const art=node('div',undefined,'package-art');
+  if(mapping?.photo){
+    const img=node('img');img.src=mapping.photo;img.alt=t('Registered package for ','பதிவு செய்த பொதி: ')+row.name;art.append(img);
+  }else{
+    const box=node('span',symbols[index],'mock-box');
+    box.setAttribute('role','img');box.setAttribute('aria-label',row.name+' · '+marked(index));
+    art.append(box);
+  }
+  return art;
+}
+function patientButton(icon,label,action,style){
+  const control=glyph(icon,label,action);
+  control.className='patient-button'+(style?' '+style:'');
+  return control;
+}
+function mismatch(){
+  navigator.vibrate?.([110,70,110]);
+  return say(t('The package does not match. Keep it separate and ask for help.','மருந்துப் பொதி பொருந்தவில்லை. தனியாக வைத்து உதவி கேளுங்கள்.'));
+}
+function captureInput(index,asAnswer){
+  const file=node('input');
+  file.type='file';file.accept='image/jpeg,image/png,image/webp';file.setAttribute('capture','environment');file.hidden=true;
+  file.onchange=()=>{
+    const picked=file.files[0];
+    if(!picked) return;
+    run(async()=>{
+      const body={image:await uploadImage(picked),barcode:await readBarcode(picked)};
+      if(!asAnswer) return scan(index,body);
+      const {scan:match}=await api('/api/package',{version:version(),index,...body});
+      if(!match.match){await mismatch();return answer('', 'capture-failed');}
+      return answer(state.plan.rows[index].name);
+    });
+  };
+  const camera=patientButton('▣',t('Photograph medicine package','மருந்துப் பொதியைப் படம் எடுங்கள்'),()=>file.click());
+  camera.id='patient-camera';
+  return [file,camera];
+}
+function visualChoices(row,dimension,index){
+  const group=node('div',undefined,'patient-choices');
+  if(dimension==='medicine'){
+    state.plan.rows.forEach((entry,i)=>group.append(patientButton(symbols[i],entry.name+' · '+marked(i),()=>answer(entry.name))));
+    group.append(...captureInput(index,true));
+  }
+  if(dimension==='amount'){
+    const counts=[...new Set([Math.max(1,row.count-1),row.count,Math.min(20,row.count+1),row.count===1?3:1])].sort((a,b)=>a-b);
+    counts.forEach(count=>{
+      const option=patientButton('',String(count),()=>answer(String(count)));
+      option.children[0].replaceChildren(quantities(count,row.unit));group.append(option);
+    });
+  }
+  if(dimension==='time'){
+    const times=[row.times,row.times.map(time=>String((Number(time.slice(0,2))+6)%24).padStart(2,'0')+time.slice(2)).sort()];
+    if(times[0].join()===times[1].join()) times[1]=row.times.map(time=>String((Number(time.slice(0,2))+1)%24).padStart(2,'0')+time.slice(2)).sort();
+    if(index%2===0) times.reverse();
+    for(const option of times){
+      const choice=patientButton('',option.join(', '),()=>answer(option.join(', ')));
+      choice.children[0].append(...option.map(clock));group.append(choice);
+    }
+  }
+  if(dimension==='administration'&&row.meal&&!row.administration){
+    for(const meal of ['before','with','after']){
+      group.append(patientButton(mealSymbol({meal}),administrationText({meal},lang),()=>answer(administrationText({meal},lang))));
+    }
+  }
+  return group;
+}
+function chooseDose(event){
+  selected=event.index;
+  screen='medicine';guidance=0;renderPatient();
+  return say(t('Review the verified preparation. Report the dose only if you already took it. ','சரிபார்க்கப்பட்ட வழிமுறையைக் கேளுங்கள். எடுத்து முடித்திருந்தால் மட்டும் பதிவு செய்யுங்கள். ')+guide(selected));
+}
+function renderGuide(){
+  const root=$('patient');
+  const focus=document.activeElement?.dataset.patientKey;
+  applyProfile(state.profile);
+  root.replaceChildren();
+  const bar=node('nav',undefined,'patient-bar');
+  bar.setAttribute('aria-label',t('Patient controls','மருந்து கட்டுப்பாடுகள்'));
+  const start=patientButton(agent?'■':'🎙',agent?t('End voice session','குரல் அமர்வை முடி'):t('Talk to DoseBridge','டோஸ்பிரிட்ஜுடன் பேசுங்கள்'),voiceControl,'patient-primary');
+  start.id='patient-mic';start.dataset.patientKey='mic';
+  const home=patientButton('⌂',t('Home','முகப்பு'),()=>go('home'));
+  home.dataset.patientKey='home';
+  const repeat=patientButton('↺',t('Repeat last guidance','மீண்டும் கேளுங்கள்'),()=>lastSpeech?say(lastSpeech):hear());
+  const slower=patientButton('◷',t('Slower speech','மெதுவாகப் பேசு'),()=>{slow=!slow;slower.setAttribute('aria-pressed',String(slow));return lastSpeech?say(lastSpeech):hear();});
+  slower.setAttribute('aria-pressed',String(slow));
+  const interrupt=patientButton('◼',t('Interrupt speech','பேச்சை நிறுத்து'),stopSpeaking);
+  // Interruption must remain responsive during a pending provider request.
+  interrupt.onclick=stopSpeaking;
+  bar.append(home,start,repeat,slower,interrupt,patientButton('⚙',t('Accessibility setup','அணுகல் அமைப்பு'),openProfile),
+    patientButton('＋',t('Prescription and caregiver setup','மருந்துச் சீட்டு மற்றும் உதவியாளர் அமைப்பு'),openSetup));
+  root.append(bar);
+  const stage=node('div',undefined,'patient-stage');stage.id='patient-stage';stage.tabIndex=-1;
+  const title=node('h1',t('Medicine routine','மருந்து அட்டவணை'),'sr');
+  const visual=node('div',undefined,'patient-visual');
+  const actions=node('div',undefined,'patient-actions');
+  stage.append(title,visual,actions);root.append(stage);
+  const current=state.plan?.rows[selected];
+  if(!current||screen==='home'){
+    visual.append(node('div','✚','patient-home-art'));
+    if(state.plan){
+      for(const [index,row] of state.plan.rows.entries()){
+        const card=patientButton(symbols[index],row.name+' · '+marked(index),()=>{
+          selected=index;go('medicine');
+          return state.mapping[index]?say(guide(index)):say(t('Photograph the package to begin.','தொடங்க மருந்துப் பொதியைப் படம் எடுங்கள்.'));
+        });
+        actions.append(card);
+      }
+      actions.append(patientButton('◷',t('Current and upcoming doses','இப்போதைய மற்றும் அடுத்த மருந்து நேரங்கள்'),()=>go('dose')),
+        patientButton('▤',t('Medication report history','மருந்துப் பதிவு வரலாறு'),()=>go('history')));
+    }else{
+      actions.append(patientButton('⚙',t('Begin accessibility setup','அணுகல் அமைப்பைத் தொடங்கு'),openProfile),
+        patientButton('＋',t('Prescription submission and review','மருந்துச் சீட்டு பதிவேற்றமும் சரிபார்ப்பும்'),openSetup));
+    }
+  }else if(screen==='mismatch'){
+    visual.append(node('div','⚠','patient-home-art patient-alert'));
+    actions.append(...captureInput(selected,false),patientButton('?',t('Get package help','மருந்துப் பொதி உதவி'),mismatch));
+  }else if(screen==='practice'&&practice){
+    const dimension=dimensionsFor(current)[practice.step];
+    title.textContent=question(dimension);
+    visual.append(node('div',{medicine:'◆',amount:'◉',time:'◷',administration:'🍽'}[dimension],'patient-home-art'));
+    actions.append(visualChoices(current,dimension,selected),
+      patientButton('?',t('Help with this question','இந்தக் கேள்விக்கு உதவி'),()=>answer('','needs-help')));
+  }else if(screen==='dose'||screen==='history'){
+    if(screen==='dose'&&pending?.at){
+      visual.append(packageArt(pending.index),clock(clockValue(pending.at)));
+      actions.append(patientButton('✓✓',t('Confirm already taken','எடுத்ததை உறுதி செய்'),()=>confirmIntake(pending),'patient-primary'),
+        patientButton('×',t('Cancel dose report','பதிவை ரத்து செய்'),()=>go('dose')));
+    }else{
+      const events=screen==='history'?state.history:[...state.due.filter(e=>!e.reportedAt),...state.upcoming];
+      if(!events.length) visual.append(node('div','◷','patient-home-art'));
+      for(const event of events.slice(0,8)){
+        if(screen==='history'){
+          const line=event.name+' · '+new Date(event.at-event.offset*60000).toISOString().slice(0,16).replace('T',' ');
+          const tile=patientButton('✓',line,()=>say(line+' '+t('Reported taken.','எடுத்ததாகப் பதிவு.')));
+          tile.append(clock(clockValue(event.at,event.offset)));
+          visual.append(tile);continue;
+        }
+        const now=event.at<=Date.now(),mapped=Boolean(state.mapping[event.index]);
+        const tile=patientButton(now&&screen==='history'?'✓':symbols[event.index],doseLabel(event),
+          ()=>mapped?chooseDose(event):say(t('Match the package first.','முதலில் பொதியைப் பொருத்துங்கள்.')));
+        tile.append(clock(clockValue(event.at)));
+        visual.append(tile);
+        if(now&&mapped&&screen==='dose'){
+          const confirmation=patientButton('✓',t('Report taken for ','எடுத்ததாகப் பதிவு செய்: ')+doseLabel(event),()=>askIntake(event));
+          visual.append(confirmation);
+        }
+      }
+    }
+  }else {
+    title.textContent=current.name;
+    const mapped=Boolean(state.mapping[selected]);
+    const guided=mapped&&(state.assistance[selected]==='full'||state.profile?.numbers==='guided');
+    if(!guided||guidance===0) visual.append(packageArt(selected));
+    if(mapped&&(!guided||guidance===1)) visual.append(quantities(current.count,current.unit));
+    if(mapped&&(!guided||guidance===2)) visual.append(...current.times.map(clock));
+    if(mapped&&(current.meal||current.administration)&&(!guided||guidance===3)){
+      const food=node('span',mealSymbol(current),'meal-symbol');
+      food.setAttribute('role','img');food.setAttribute('aria-label',administrationText(current,lang));visual.append(food);
+    }
+    if(pending?.match) actions.append(patientButton('✓',t('Confirm raised marker attached','மேடான அடையாளம் ஒட்டியதை உறுதி செய்'),()=>map(pending),'patient-primary'),
+      patientButton(symbols[selected],t('Register visual marker','பட அடையாளத்தைப் பதிவு செய்'),()=>map(pending,false)));
+    if(!mapped){
+      actions.append(...captureInput(selected,false));
+      if(state.demo) actions.append(patientButton('▤',t('Use matching fictional example package','மாதிரி மருந்துப் பொதியைப் பயன்படுத்து'),()=>scan(selected,{fixture:current.name})));
+    }else{
+      if(guided){
+        const steps=dimensionsFor(current);
+        actions.append(patientButton('→',t('Next preparation step','அடுத்த படி'),()=>{
+          guidance=(guidance+1)%steps.length;renderPatient();
+          return say(routine(current,selected,lang,steps[guidance]));
+        },'patient-primary'));
+      }
+      actions.append(patientButton('◖))',t('Hear verified instructions','வழிமுறைகளைக் கேளுங்கள்'),()=>say(guide(selected))),
+        patientButton('↻',t('Practice without taking medicine','மருந்து எடுக்காமல் பயிற்சி'),()=>startPractice(selected)),
+        patientButton('?',t('Get guidance','வழிகாட்டல் பெறுங்கள்'),async()=>{guidance=0;renderPatient();await say(guide(selected));}));
+    }
+  }
+  if(focus) root.querySelector('[data-patient-key="'+focus+'"]')?.focus({preventScroll:true});
+}
+function clockValue(timestamp,offset=state.plan?.offset||0){
+  const local=new Date(timestamp-offset*60000);
+  return String(local.getUTCHours()).padStart(2,'0')+':'+String(local.getUTCMinutes()).padStart(2,'0');
+}
+async function agentAction(parameters){
+  const key=parameters?.action;
+  if(handledTurn===agentTurn||!agentTurn) return {ok:false,message:'Wait for the patient to speak.'};
+  handledTurn=agentTurn;
+  const utterance=transcript.trim().toLowerCase().replace(/[.!?。]+$/u,'');
+  const index=state.plan?.rows.findIndex((row,i)=>[row.name.toLowerCase(),marks[i],markTa[i]].includes(String(parameters?.medicine||'').toLowerCase()));
+  if(key==='routine'){await hear();return {ok:true};}
+  if(key==='repeat'){if(lastSpeech) await say(lastSpeech);return {ok:true};}
+  if(key==='slow'){slow=true;if(lastSpeech) await say(lastSpeech);return {ok:true};}
+  if(key==='practice'&&index>=0){await startPractice(index);return {ok:true};}
+  if(key==='scan'&&index>=0){selected=index;go('medicine');$('patient-camera')?.focus();await say(t('Use the focused camera button.','கேமரா பொத்தானைப் பயன்படுத்துங்கள்.'));return {ok:true};}
+  if(key==='answer'&&practice){await answer(transcript);return {ok:true};}
+  if(key==='dose'){const event=dueItem();if(event){await askIntake(event);return {ok:true};}}
+  if(key==='confirm'&&pending?.at&&['confirm','உறுதி'].includes(utterance)){await confirmIntake(pending);return {ok:true};}
+  if(key==='attach'&&pending?.match&&['attached','ஒட்டிவிட்டேன்'].includes(utterance)){await map(pending);return {ok:true};}
+  if(key==='help'){if(practice) await answer('','needs-help');else await say(lastSpeech||help());return {ok:true};}
+  if(key==='home'||key==='cancel'){go('home');return {ok:true};}
+  if(key==='history'||key==='upcoming'){go(key==='history'?'history':'dose');return {ok:true};}
+  if(key==='setup'){openSetup();return {ok:true};}
+  if(key==='preferences'){await openProfile();return {ok:true};}
+  return {ok:false,message:'Ask the patient which medicine or direct them to the on-screen control. A dose requires the separate word confirm or உறுதி after the prompt.'};
+}
+async function voiceControl(){
+  ready=true;
+  if(agent){agent.close();agent=null;renderPatient();return;}
+  if(state.providers.agent){
+    if(agentStarting) return;
+    agentStarting=true;agentTurn=0;handledTurn=0;
+    try{
+      status(t('Connecting…','இணைக்கப்படுகிறது…'));
+      agent=await connectAgent({api,lang,onState:connected=>{
+        if(!connected) agent=null;
+        status(connected?t('Voice session active','குரல் அமர்வு இயங்குகிறது'):t('Voice session ended','குரல் அமர்வு முடிந்தது'));
+        renderPatient();
+        if(connected) void say(help()).catch(error=>status(error.message));
+      },onTool:async parameters=>{
+        try{
+          const result=await agentAction(parameters);
+          if(!result.ok) await say(t('Please try again or use a screen control.','மீண்டும் முயலுங்கள் அல்லது திரைப் பொத்தானைப் பயன்படுத்துங்கள்.'));
+          return result;
+        }catch(error){status(error.message);return {ok:false,message:'Action unavailable.'};}
+      },onTranscript:value=>{transcript=value;agentTurn++;stopSpeaking();},onInterrupt:stopSpeaking,
+      onError:error=>status(error.message)});
+      renderPatient();
+    }finally{agentStarting=false;}
+    return;
+  }
+  try{
+    const value=await listen(lang,state.providers.voice,api,()=>status(t('Listening…','கேட்கிறது…')));
+    await dispatch(value);
+  }catch(error){if(practice) await answer('','no-speech');else throw error;}
+}
 function renderPatient(){
+  renderGuide();
   const labels=words();
   document.querySelectorAll('[data-label]').forEach(el=>{el.textContent=labels[el.dataset.label];});
   $('revision').className='readable';
@@ -217,7 +607,7 @@ function renderPatient(){
     file.setAttribute('capture','environment');
     file.className='sr';
     file.setAttribute('aria-label',tr('Camera for ','கேமரா: ')+row.name);
-    file.onchange=()=>{const photo=file.files[0];if(photo) run(async()=>scan(i,{image:await uploadImage(photo)}));};
+    file.onchange=()=>{const photo=file.files[0];if(photo) run(async()=>scan(i,{image:await uploadImage(photo),barcode:await readBarcode(photo)}));};
     const camera=button('▣',tr('Scan package','பொதியைப் படம் எடு'),()=>file.click());
     camera.id='scan-'+i;
     file.tabIndex=-1;
@@ -227,7 +617,7 @@ function renderPatient(){
     if(state.mapping[i]){
       actions.append(button('◖))',tr('Listen','கேளுங்கள்')+' '+row.name,()=>say(guide(i))),
         button('↻',tr('Practice','பயிற்சி')+' '+row.name,()=>startPractice(i)));
-      const latest=dimensions.map(d=>state.attempts.findLast(a=>a.index===i&&a.dimension===d));
+      const latest=dimensionsFor(row).map(d=>state.attempts.findLast(a=>a.index===i&&a.dimension===d));
       item.append(node('p',latest.every(a=>a?.passed)?tr('Rehearsal complete','பயிற்சி முடிந்தது'):
         latest.some(a=>a&&!a.passed)?tr('Guided practice','வழிகாட்டும் பயிற்சி'):tr('Practice available','பயிற்சி உள்ளது'),'readable'));
     }
@@ -269,9 +659,11 @@ function renderReview(){
   function addRow(values={}){
     const group=node('div',undefined,'review-row');
     const fields={};
-    for(const [key,label] of Object.entries({name:'Name',count:'Dose count',unit:'Unit (tablet or capsule)',times:'Times (comma-separated)',days:'Days'})){
-      const input=node('input');input.required=true;
-      input.value=Array.isArray(values[key])?values[key].join(', '):values[key]??'';
+    for(const [key,label] of Object.entries({name:'Name',count:'Dose count',unit:'Unit (tablet or capsule)',times:'Times (comma-separated)',days:'Days',
+      meal:'Meal (before, with or after)',english:'Other administration instructions in English',tamil:'Other administration instructions in Tamil'})){
+      const input=node('input');input.required=!['meal','english','tamil'].includes(key);
+      const value=key==='english'?values.administration?.en:key==='tamil'?values.administration?.ta:values[key];
+      input.value=Array.isArray(value)?value.join(', '):value??'';
       fields[key]=input;group.append(labeled(label,input));
     }
     rows.push(fields);
@@ -299,7 +691,8 @@ function renderReview(){
   form.onsubmit=event=>{
     event.preventDefault();
     run(async()=>{
-      const verified=rows.map(({name,count,unit,times,days})=>({name:name.value,count:Number(count.value),unit:unit.value.trim(),times:times.value.split(',').map(t=>t.trim()),days:Number(days.value)}));
+      const verified=rows.map(({name,count,unit,times,days,meal,english,tamil})=>({name:name.value,count:Number(count.value),unit:unit.value.trim(),times:times.value.split(',').map(t=>t.trim()),days:Number(days.value),
+        meal:meal.value.trim(),...(english.value||tamil.value?{administration:{en:english.value,ta:tamil.value}}:{})}));
       const prior=version();
       await mutate('/api/verify',{draftId:draft.id,rows:verified,reviewer:reviewer.value,key:key.value,attest:attestation.checked,
         startDate:startDate.value,offset:new Date(startDate.value+'T12:00:00').getTimezoneOffset(),restart:restart.checked});
@@ -355,7 +748,13 @@ $('mic').onclick=()=>run(async()=>{
   } finally {$('mic').setAttribute('aria-pressed','false');}
 });
 try {
-  update(await api('/api/state'));
+  const initial=await api('/api/state');
+  if(initial.profile?.lang){
+    lang=initial.profile.lang;
+    $('lang').value=lang;
+    document.documentElement.lang=lang;
+  }
+  update(initial);
   renderReview();
   setInterval(()=>run(async()=>{
     const prior=version();
@@ -369,6 +768,7 @@ try {
     if(changedVersion&&ready) return say(tr('Your prescription changed. Match your packages and practice again.','மருந்துச் சீட்டு மாறியுள்ளது. பொதிகளைப் பொருத்தி மீண்டும் பயிற்சி செய்யுங்கள்.'));
     const alert=state.notices.findLast(n=>n.kind!=='escalation'&&!seen.has(n.id)&&state.due.some(e=>e.id===n.event.id&&!e.reportedAt));
     if(alert&&ready){
+      navigator.vibrate?.(state.profile?.hearing==='limited'?[160,70,160]:120);
       state.notices.filter(n=>n.event.id===alert.event.id).forEach(n=>seen.add(n.id));
       await say((alert.kind==='followup'?tr('A scheduled dose is still unconfirmed. ','மருந்து எடுத்த பதிவு இன்னும் இல்லை. '):
         tr('It is time to check your scheduled dose. ','மருந்து நேரத்தைச் சரிபாருங்கள். '))+doseLabel(alert.event));

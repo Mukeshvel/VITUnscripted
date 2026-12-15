@@ -1,11 +1,16 @@
 let activeAudio;
 let sequence=0;
-export async function speak(text,lang,live,api) {
+export function stopSpeaking(){
+  sequence++;
+  activeAudio?.pause();
+  window.speechSynthesis?.cancel();
+}
+export async function speak(text,lang,live,api,slow=false) {
   const current=++sequence;
   activeAudio?.pause();
   window.speechSynthesis?.cancel();
   if(live){
-    const response=await api('/api/speak',{text,lang},true);
+    const response=await api('/api/speak',{text,lang,slow},true);
     if(current!==sequence) return;
     const url=URL.createObjectURL(await response.blob());
     const audio=new Audio(url);
@@ -17,7 +22,7 @@ export async function speak(text,lang,live,api) {
     if(!('speechSynthesis' in window)) throw Error('Speech playback is unavailable in this browser.');
     const utterance=new SpeechSynthesisUtterance(text);
     utterance.lang=lang==='ta'?'ta-IN':'en-IN';
-    utterance.rate=.89;
+    utterance.rate=slow?.7:.92;
     speechSynthesis.speak(utterance);
   }
 }

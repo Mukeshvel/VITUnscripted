@@ -16,6 +16,19 @@
 <label class="sr" for="lang">Voice language</label><select id="lang"><option value="en">English</option><option value="ta">தமிழ்</option></select></div>
 </div></header>
 <main class="shell" id="main" tabindex="-1">
+<section id="patient" aria-label="Patient medicine guide"></section>
+<dialog id="onboarding" aria-labelledby="onboarding-title">
+  <form id="profile">
+    <h2 id="onboarding-title">Set up DoseBridge · அமைப்பு</h2>
+    <div id="profile-step"></div>
+    <div class="actions">
+      <button type="button" id="profile-back">←</button>
+      <button type="button" id="profile-listen">◖))</button>
+      <button type="submit" id="profile-next">→</button>
+      <button type="button" id="profile-close">×</button>
+    </div>
+  </form>
+</dialog>
 <section class="hero" aria-labelledby="title">
 <div class="hero-copy"><p class="eyebrow"><span></span><span data-label="personal">PERSONAL MEDICATION GUIDE</span></p>
 <h1 id="title" data-label="title">Your medicine routine</h1>
@@ -29,6 +42,7 @@
 <section aria-labelledby="due-heading" class="section"><h2 id="due-heading" data-label="due">Dose check-in</h2><div id="due"></div></section>
 <details id="setup" class="setup"><summary>Prescription setup and caregiver access</summary>
 <div class="setup-content">
+<div><button type="button" id="close-support">Back to patient guide</button></div>
 <h2>Submit a fictional prescription</h2>
 <form id="acquire">
 <label>Submitted by<select name="source"><option value="patient">Patient</option><option value="caregiver">Authorized caregiver</option><option value="professional">Healthcare professional</option></select></label>

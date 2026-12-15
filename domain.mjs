@@ -22,18 +22,29 @@ export function fixtureAnswer(dimension, expected, answer) {
 }
 export function validateRows(rows) {
   if (!Array.isArray(rows) || rows.length < 1 || rows.length > marks.length) throw Error('Enter one to six medicines.');
-  const verified = rows.map(({name,count,unit,times,days}) => {
+  const verified = rows.map(({name,count,unit,times,days,meal,administration}) => {
     if (typeof name !== 'string' || !name.trim() || name.length > 70 ||
         !Number.isInteger(count) || count < 1 || count > 20 ||
         !['tablet','capsule'].includes(unit) || !Number.isInteger(days) || days < 1 || days > 365 ||
         !Array.isArray(times) || times.length < 1 || times.length > 8 ||
         times.some(t => typeof t !== 'string' || !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(t)) ||
         new Set(times).size !== times.length) throw Error('Each medicine needs a name, whole dose, unit, distinct 24-hour times and duration.');
-    return {name:name.trim(),count,unit,times:[...times].sort(),days};
+    if(meal!==undefined&&!['','before','with','after'].includes(meal)) throw Error('Choose a verified meal instruction.');
+    if(administration!==undefined&&(!administration||typeof administration.en!=='string'||typeof administration.ta!=='string'||
+      !administration.en.trim()||!administration.ta.trim()||administration.en.length>300||administration.ta.length>300)) {
+      throw Error('Enter both verified language versions of the administration instruction.');
+    }
+    return {name:name.trim(),count,unit,times:[...times].sort(),days,...(meal?{meal}:{}),
+      ...(administration?{administration:{en:administration.en.trim(),ta:administration.ta.trim()}}:{})};
   });
   if (new Set(verified.map(r=>r.name.toLowerCase())).size !== verified.length) throw Error('Medicine names must be unique.');
   return verified.sort((a,b)=>a.name.localeCompare(b.name));
 }
+export function administrationText(row,lang) {
+  const meal={before:['Before food.','உணவுக்கு முன்.'],with:['With food.','உணவுடன்.'],after:['After food.','உணவுக்குப் பிறகு.']};
+  return [meal[row.meal]?.[lang==='ta'?1:0],row.administration?.[lang]].filter(Boolean).join(' ');
+}
+export const dimensionsFor = row => ['medicine','amount','time',...(row.meal||row.administration?['administration']:[])];
 export function routine(row, index, lang, focus) {
   const ta = lang === 'ta';
   const parts = ta
@@ -42,7 +53,9 @@ export function routine(row, index, lang, focus) {
   if (focus === 'medicine') return parts[0];
   if (focus === 'amount') return parts[1];
   if (focus === 'time') return parts[2];
-  return parts.join(' ');
+  const instruction=administrationText(row,lang);
+  if(focus==='administration') return instruction;
+  return [...parts,instruction].filter(Boolean).join(' ');
 }
 export function eventsFor(plan, now) {
   if (!plan) return [];

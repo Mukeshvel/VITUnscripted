@@ -48,3 +48,4 @@ body:has(#patient:not(:empty)) #status{position:absolute!important;width:1px;hei
 @media(max-width:480px){#patient{margin:14px auto}.patient-stage{padding:14px;min-height:330px}.patient-bar{gap:6px}.patient-button{padding:7px 10px}.patient-visual{gap:11px}}
 @media(prefers-reduced-motion:reduce){.pill-shape{animation:none}}
 body:has(#patient:not(:empty)) #setup:not([open]){display:none}
+.setup form[hidden]{display:none}

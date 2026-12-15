@@ -28,7 +28,7 @@ Provider references: [Gemini structured output](https://ai.google.dev/gemini-api
 
 ## Host the prototype
 
-Deploy the Dockerfile or run `npm start`. Set `DEMO_MODE=false`, a private `REVIEWER_KEY`, and your service keys. Serve behind HTTPS for browser microphone access. Use one running instance and mount a writable persistent volume at `DATA_DIR` (container default `/app/data`). Use the same browser session for setup and patient use. The reviewer key is shared within the participating team. This fictional prototype uses browser-session authorization and a fixed UTC offset per course. Spoken in-app reminders require the patient page to be open. The supported prescription format is one to six uniquely named medicines, whole tablets or capsules, explicit clock times, and whole-day durations. Choose fictional prescriptions completely expressible in this format.
+Deploy the Dockerfile or run `npm start`. In hosted mode, configure Supabase and set `DEMO_MODE=false`. See the [Team 2 backend guide](docs/backend.md) for account delegation, migration, live services, and Adaption training and evaluation. Serve behind HTTPS for microphone and camera access. Use one running application instance. The demo without Supabase stores records at `DATA_DIR` (container default `/app/data`). Spoken in-app reminders require the patient page to be open. The server schedules follow-up and escalation independently. The prototype uses a fixed UTC offset per course and supports one to six uniquely named medicines, whole tablets or capsules, explicit clock times, and whole-day durations. Use fictional prescriptions completely expressible in this format.
 
 ## Shared team integration
 

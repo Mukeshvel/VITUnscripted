@@ -10,21 +10,28 @@ export async function speak(text,lang,live,api,slow=false) {
   activeAudio?.pause();
   window.speechSynthesis?.cancel();
   if(live){
-    const response=await api('/api/speak',{text,lang,slow},true);
-    if(current!==sequence) return;
-    const url=URL.createObjectURL(await response.blob());
-    const audio=new Audio(url);
-    activeAudio=audio;
-    try {await audio.play();} catch(error){URL.revokeObjectURL(url);throw error;}
-    audio.addEventListener('ended',()=>URL.revokeObjectURL(url),{once:true});
-    audio.addEventListener('pause',()=>URL.revokeObjectURL(url),{once:true});
-  } else {
-    if(!('speechSynthesis' in window)) throw Error('Speech playback is unavailable in this browser.');
-    const utterance=new SpeechSynthesisUtterance(text);
-    utterance.lang=lang==='ta'?'ta-IN':'en-IN';
-    utterance.rate=slow?.7:.92;
-    speechSynthesis.speak(utterance);
+    try{
+      const response=await api('/api/speak',{text,lang,slow},true);
+      const blob=await response.blob();
+      if(current!==sequence) return;
+      const url=URL.createObjectURL(blob);
+      const audio=new Audio(url);
+      activeAudio=audio;
+      try {await audio.play();} catch(error){URL.revokeObjectURL(url);throw error;}
+      audio.addEventListener('ended',()=>URL.revokeObjectURL(url),{once:true});
+      audio.addEventListener('pause',()=>URL.revokeObjectURL(url),{once:true});
+      return 'elevenlabs';
+    }catch(error){
+      if(current!==sequence) return;
+      if(!('speechSynthesis' in window)) throw error;
+    }
   }
+  if(!('speechSynthesis' in window)) throw Error('Speech playback is unavailable in this browser.');
+  const utterance=new SpeechSynthesisUtterance(text);
+  utterance.lang=lang==='ta'?'ta-IN':'en-IN';
+  utterance.rate=slow?.7:.92;
+  speechSynthesis.speak(utterance);
+  return 'browser';
 }
 export async function listen(lang,live,api,onReady) {
   activeAudio?.pause();

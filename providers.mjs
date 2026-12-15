@@ -19,9 +19,15 @@ export async function gemini(prompt, input, schema) {
   const parts = [{text:prompt}];
   if (input.image||input.document) parts.push({inlineData:input.image||input.document});
   else parts.push({text:input.text});
-  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-  const response = await call('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':generateContent',
+  const defaultModel='gemini-flash-lite-latest';
+  const model = process.env.GEMINI_MODEL || defaultModel;
+  const generate = id => call('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(id)+':generateContent',
     {'x-goog-api-key':process.env.GEMINI_API_KEY},{contents:[{parts}],generationConfig:{responseMimeType:'application/json',responseJsonSchema:schema}});
+  const response=await generate(model).catch(error=>{
+    if(model==='gemini-2.5-flash' && error.status===502 && error.message==='Provider request failed (404).') return generate(defaultModel);
+    if(model===defaultModel && error.message==='Provider request failed (503).') return generate('gemini-3.1-flash-lite');
+    throw error;
+  });
   const data = await response.json();
   return parse(data.candidates[0].content.parts.map(part=>part.text||'').join(''));
 }
@@ -38,8 +44,8 @@ export async function assess(context) {
   }
   const response = await call('https://api.prod.adaptionlabs.ai/api/v1/responses',
     {Authorization:'Bearer '+process.env.ADAPTION_API_KEY},{
-      model:process.env.ADAPTION_MODEL || 'qwen3.5-397b', store:false, tools:[],
-      instructions:rubric,input:JSON.stringify(context)
+      model:process.env.ADAPTION_MODEL || 'gemma-4-26b-a4b-it', store:false, tools:[],
+      instructions:rubric+' Prefer count for a wrong quantity, scan for a wrong marker, and pictograms for a wrong time.',input:JSON.stringify(context),max_output_tokens:1024
     });
   const data = await response.json();
   return parse(data.output.filter(item=>item.type==='message').flatMap(item=>item.content)

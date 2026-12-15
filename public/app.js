@@ -36,7 +36,8 @@ function status(text){$('status').textContent=text;}
 async function say(text){
   status(text);
   lastSpeech=text;
-  await speak(text,lang,state?.providers.voice,api,slow);
+  const source=await speak(text,lang,state?.providers.voice,api,slow);
+  if(source) $('speech-source').textContent=source==='elevenlabs'?'Speech playback: ElevenLabs':'Speech playback: browser fallback (requires a device voice).';
 }
 async function run(fn){
   if(busy||!state) return;
@@ -671,6 +672,9 @@ function renderPatient(){
   }
   const {attempts,passed,reported,escalations}=state.metrics;
   $('results').replaceChildren(node('p',passed+' of '+attempts+' rehearsal answers passed · '+reported+' doses reported · '+escalations+' caregiver alerts'));
+  const latest=state.attempts.at(-1);
+  if(latest) $('results').append(node('p','Latest assessment: '+latest.provider+
+    (latest.degraded?' (provider unavailable; rules fallback)':'')+' · '+latest.barrier+' · '+latest.recovery));
   for(const notice of state.notices.filter(n=>['escalation','assistance'].includes(n.kind)).slice(-10).reverse()){
     $('results').append(node('p',new Date(notice.event?.at||notice.createdAt).toLocaleString()+' · '+(notice.recipient||'Help requested')+' · '+(notice.sentAt?'Delivered to relay':'In-app alert')));
   }

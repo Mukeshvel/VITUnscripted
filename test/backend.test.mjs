@@ -32,7 +32,7 @@ test('Supabase request boundary enforces delegated submission, reviewer approval
     for await(const chunk of req) chunks.push(chunk);
     const row=JSON.parse(Buffer.concat(chunks));
     records.set(row.patient_id,row.state);
-    res.writeHead(204);res.end();
+    res.writeHead(201);res.end();
   });
   await new Promise(resolve=>gateway.listen(0,'127.0.0.1',resolve));
   const child=spawn(process.execPath,['server.mjs'],{env:{...process.env,PORT:'0',DEMO_MODE:'true',

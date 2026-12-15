@@ -18,7 +18,8 @@ async function request(path,{key,token,body,method='GET',prefer}){
     const auth=path.startsWith('/auth')&&[400,401,403,422].includes(response.status);
     throw Object.assign(Error(auth?'Sign in with a valid Supabase account.':'Supabase request failed.'),{status:auth?401:503});
   }
-  return response.status===204?null:response.json();
+  const payload=await response.text();
+  return payload?JSON.parse(payload):null;
 }
 export function signIn(email,password){
   return request('/auth/v1/token?grant_type=password',{key:publicKey,method:'POST',body:{email,password}});
